@@ -1,0 +1,359 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nimbai</title>
+<script src="/static/theme.js"></script>
+<link rel="stylesheet" href="/static/app.css">
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+</head>
+<body>
+<header>
+  <h1 class="logo"><svg viewBox="2 2 60 60" role="img" aria-label="Nimbai"><title>Nimbai</title><defs><linearGradient id="halo" x1="0" y1="0" x2="1" y2="1"><stop offset="0" stop-color="#ffe9a3"/><stop offset=".45" stop-color="#f2c14e"/><stop offset="1" stop-color="#b8860b"/></linearGradient></defs>
+    <ellipse cx="31" cy="13" rx="20" ry="5.5" fill="none" stroke="url(#halo)" stroke-width="3.6"/>
+    <path d="M8 58 L21 26 L34 58 M13.5 46 H28.5" fill="none" stroke="currentColor" stroke-width="7.5" stroke-linejoin="round" stroke-linecap="round"/>
+    <path d="M48 26 V58" stroke="currentColor" stroke-width="7.5" stroke-linecap="round"/></svg></h1>
+  <span id="ver" class="muted"></span>
+  <nav id="nav">
+    <button data-tab="setup" class="grp">Setup</button>
+    <div class="sub">
+      <button data-tab="start">Quick start</button>
+      <button data-tab="aws">AWS <span class="dot" id="d-aws"></span></button>
+      <button data-tab="gcp">Google Cloud <span class="dot" id="d-gcp"></span></button>
+      <button data-tab="model">AI model <span class="dot" id="d-model"></span></button>
+      <button data-tab="alerts">Notifications <span class="dot" id="d-alerts"></span></button>
+      <button data-tab="notes" title="Findings that are known and on purpose">Exceptions <span class="dot" id="d-notes"></span></button>
+    </div>
+    <button data-tab="scan" class="on">Scan</button>
+    <button data-tab="map">Map</button>
+    <button data-tab="problems" title="Shows only what is wrong right now">Problems <span id="pbadge" class="badge" hidden></span></button>
+    <button data-tab="reports">Report</button>
+    <button data-tab="ai">AI analysis</button>
+  </nav>
+  <button id="theme" class="themebtn" title="Day or night colours"></button>
+</header>
+<main>
+  <section id="tab-scan">
+    <h2>Scan</h2>
+    <p class="muted">Read-only. Every call is checked in code before it leaves: on AWS only Describe, List and Get can run, on Google Cloud only reads.</p>
+    <div class="form">
+      <label>What to scan <select id="profile"></select></label>
+      <p id="noprofile" class="muted" hidden>Nothing connected yet. Add <a href="#aws">AWS</a> or <a href="#gcp">Google Cloud</a> under Setup; it takes a minute.</p>
+      <label class="inline aws-only"><input type="checkbox" id="hostchecks" checked> look inside servers (disk, memory, failed services) with Nimbai's fixed read-only check, through SSM or the SSH settings</label>
+      <details class="aws-only"><summary>More options</summary>
+        <label>Regions <input id="regions" placeholder="empty = all enabled regions"></label>
+        <label>Checks <input id="services" placeholder="empty = all (see: nimbai checks)"></label>
+        <label>Terraform state <input id="tfstate" placeholder="file, directory or s3://bucket/prefix"></label>
+        <label>Prowler JSON <input id="prowler" placeholder="path to a Prowler output file"></label>
+        <label class="inline"><input type="checkbox" id="sso"> run <code>aws sso login</code> first (opens the browser)</label>
+      </details>
+      <div class="row">
+        <button id="go" class="primary">Start scan</button>
+        <button id="stop" hidden>Cancel</button>
+        <span id="jobstate" class="muted"></span>
+      </div>
+    </div>
+    <pre id="log" hidden></pre>
+    <div id="jobdone" hidden></div>
+  </section>
+
+  <section id="tab-map" hidden>
+    <div class="maphead">
+      <select id="map-scan" aria-label="Scan"></select>
+      <a id="map-new" target="_blank" rel="noopener" class="muted">open in a new tab</a>
+      <span class="muted" id="map-empty" hidden>No scan yet: run one under Scan.</span>
+    </div>
+    <iframe id="mapframe" title="Map" referrerpolicy="no-referrer"></iframe>
+  </section>
+
+  <section id="tab-problems" hidden>
+    <div class="maphead">
+      <span class="muted">Only what is wrong right now. Nothing healthy is drawn.</span>
+      <a id="prob-new" href="/live" target="_blank" rel="noopener" class="muted">open in its own window (for a second screen)</a>
+    </div>
+    <iframe id="probframe" title="Problem Monitor" referrerpolicy="no-referrer"></iframe>
+  </section>
+
+  <section id="tab-reports" hidden>
+    <h2>Report</h2>
+    <p class="muted">Every scan is kept. Pick one to make a report for the owner of the account.</p>
+    <p id="noscans" class="muted" hidden>No scans yet. Run one under Scan.</p>
+    <table id="scans"><thead><tr><th>Taken</th><th>Account or project</th><th>Connection</th><th class="n">Resources</th><th class="n">Findings</th><th class="n">Waste / mo</th><th></th></tr></thead><tbody></tbody></table>
+
+    <div id="auditbox" hidden class="card">
+      <h3>Generate report</h3>
+      <div class="muted" id="auditfor"></div>
+      <div class="form">
+        <label>Client <input id="a-client" required></label>
+        <label>Prepared by <input id="a-consultant"></label>
+        <label>Logo (PNG, JPEG or SVG, up to 256 KiB) <input id="a-logo" type="file" accept="image/png,image/jpeg,image/svg+xml"></label>
+        <label class="inline"><input type="checkbox" id="a-anon"> anonymise names, IDs and the account number (the raw report is then not written)</label>
+        <label class="inline"><input type="checkbox" id="a-ai"> add an AI reading (uses the model from Setup, AI model)</label>
+        <div id="aipreview" hidden class="card inner">
+          <div id="aiwhere"></div>
+          <details><summary>Show exactly what would be sent</summary><pre id="aipayload"></pre></details>
+          <label class="inline"><input type="checkbox" id="a-consent"> I have seen it and agree to send it</label>
+        </div>
+        <div class="row"><button id="a-go" class="primary">Generate report</button><span id="a-state" class="muted"></span></div>
+      </div>
+      <div id="a-out"></div>
+    </div>
+  </section>
+
+  <section id="tab-ai" hidden>
+    <h2>AI analysis</h2>
+    <p class="muted">A separate document: the model reads a scan and explains it, or answers your question. It sees findings and totals with names removed, and it cannot know your plans. The model is chosen under <a href="#model">Setup, AI model</a>.</p>
+    <div class="form">
+      <label>Scan <select id="ai-scan"></select></label>
+      <label>Question (optional — empty = a general reading)
+        <textarea id="ai-q" rows="3" maxlength="1000" placeholder="e.g. What should I look at first if I want to cut cost without risk?"></textarea></label>
+      <div id="ai-where" class="muted"></div>
+      <details id="ai-det" hidden><summary>Show exactly what would be sent</summary><pre id="ai-payload"></pre></details>
+      <label class="inline" id="ai-consent-row" hidden><input type="checkbox" id="ai-consent"> I have seen it and agree to send it</label>
+      <div class="row"><button id="ai-go" class="primary">Generate AI analysis</button><span id="ai-state" class="muted"></span></div>
+    </div>
+    <div id="ai-out" class="card" hidden></div>
+  </section>
+
+  <section id="tab-notes" hidden>
+    <h2>Exceptions</h2>
+    <p class="muted">Things a scan flags that you know are fine: a server idle because a migration is planned, a test bucket that is public on purpose, a disk kept for a restore. Add the reason here once. Every scan, map, report and the Problem Monitor then show the finding with your reason and leave it out of the counts and the waste total. An exception with a date stops applying after it, so nothing stays hidden for ever.</p>
+    <p id="n-none" class="muted" hidden>None yet.</p>
+    <table id="notetable"><thead><tr><th>Applies to</th><th>Reason</th><th>Until</th><th></th></tr></thead><tbody></tbody></table>
+    <div class="card"><h3>Add an exception</h3>
+      <div class="form">
+        <label>Applies to
+          <select id="n-field"><option value="name">resources named</option><option value="id">the resource with ID</option><option value="type">resources of type</option><option value="service">resources of service</option><option value="region">resources in region</option><option value="rule">every finding of check</option><option value="finding">the finding with ID</option></select></label>
+        <input id="n-value" aria-label="value" placeholder="e.g. acme-feed-* (a * matches anything), google_compute_disk, eu-north-1">
+        <label>Reason <input id="n-text" placeholder="why it is the way it is"></label>
+        <label>Until (optional) <input id="n-until" type="date"></label>
+        <div class="row"><button id="n-add">Add</button><button id="n-save" class="primary">Save</button><span id="n-state" class="muted"></span></div>
+      </div>
+    </div>
+  </section>
+
+  <section id="tab-start" hidden>
+  <h2>Quick start</h2>
+  <p class="lead">Give Nimbai read-only access in about two minutes. Nothing to install, nothing to understand first.</p>
+  <ol class="steps3">
+    <li><b>Open your cloud's terminal</b> in the browser, signed in to the account or project to check.</li>
+    <li><b>Paste one block</b> from below. It makes an access that can only read and prints one line.</li>
+    <li><b>Paste that line here.</b> Nimbai tests it, and you can scan.</li>
+  </ol>
+
+  <div class="qs">
+    <section class="card qs-cloud">
+      <h3>AWS</h3>
+      <p><a href="https://console.aws.amazon.com/cloudshell/home" target="_blank" rel="noopener noreferrer">Open AWS CloudShell</a> <span class="muted">(the terminal icon at the top of the AWS console)</span></p>
+      <label class="inline"><input type="checkbox" id="qs-host" checked> also let Nimbai look inside servers (disk, memory, failed services), through SSM</label>
+      <div class="row"><button id="qs-aws-copy" class="primary">Copy the AWS block</button><span id="qs-aws-state" class="muted"></span></div>
+      <details><summary>What it does, and how to undo it</summary>
+        <p class="muted">A CloudFormation stack <code>nimbai-readonly</code> with a role allowed only Describe, List and Get calls (the same list Nimbai's own guard allows), and a user <code>nimbai-runner</code> that may do nothing but take that role, with one access key. Each run makes a new key and deletes the older one. The block ends with the command that removes all of it.</p>
+        <textarea id="qs-aws" rows="6" readonly spellcheck="false"></textarea>
+      </details>
+    </section>
+    <section class="card qs-cloud">
+      <h3>Google Cloud</h3>
+      <p><a href="https://shell.cloud.google.com/?show=terminal" target="_blank" rel="noopener noreferrer">Open Cloud Shell</a> <span class="muted">(or the terminal icon in the Google Cloud console)</span></p>
+      <label>Project ID <input id="qs-project" placeholder="empty = the project Cloud Shell is set to" autocomplete="off"></label>
+      <div class="row"><button id="qs-gcp-copy" class="primary">Copy the Google Cloud block</button><span id="qs-gcp-state" class="muted"></span></div>
+      <details><summary>What it does, and how to undo it</summary>
+        <p class="muted">Turns on the APIs Nimbai reads and makes the service account <code>nimbai-reader</code> with viewer roles only, then a key for it. Each run makes a new key and deletes the older ones. The block ends with the command that removes the account. If your organisation forbids keys, use Setup, Google Cloud, with your gcloud login instead.</p>
+        <textarea id="qs-gcp" rows="6" readonly spellcheck="false"></textarea>
+      </details>
+    </section>
+  </div>
+
+  <section class="card">
+    <h3>Paste the line here</h3>
+    <p class="muted">It starts with <code>nimbai:aws:</code> or <code>nimbai:gcp:</code>. It holds a key that can only read; Nimbai keeps it encrypted on this machine.</p>
+    <textarea id="qs-code" rows="3" spellcheck="false" autocomplete="off" placeholder="nimbai:…"></textarea>
+    <div class="row"><button id="qs-go" class="primary">Connect</button><span id="qs-state" class="muted"></span></div>
+    <div id="qs-done" hidden class="row"><button id="qs-scan" class="primary">Scan it now</button><span class="muted">or connect another account or project with the other block</span></div>
+  </section>
+  <p class="muted">Already use the AWS CLI on this computer? Its profiles are listed under <a href="#aws">AWS</a> already. Use gcloud? Add the project under <a href="#gcp">Google Cloud</a>; no key is needed then.</p>
+  </section>
+
+  <section id="tab-aws" hidden>
+  <h2>AWS</h2>
+  <p class="muted">How Nimbai gets into your AWS accounts. Keys and passwords entered here are stored encrypted on this machine and are never shown again.</p>
+
+  <!-- 1. AWS -->
+  <section class="card step" id="st-aws">
+    <h3>Access <span class="pill" id="aws-pill"></span></h3>
+    <p class="muted">Nimbai only reads: every call is checked in code and only Describe, List and Get can run. Profiles from <code>~/.aws/config</code> appear here by themselves.</p>
+    <table id="aws-list" hidden><thead><tr><th>Name</th><th>Result</th><th></th></tr></thead><tbody></tbody></table>
+    <p id="aws-none" class="muted" hidden>No way into AWS yet. Add one:</p>
+
+    <div class="methods row" role="tablist">
+      <button data-m="sso" class="on">Sign in through the browser</button>
+      <button data-m="role">Role in another account</button>
+      <button data-m="keys">Access key</button>
+    </div>
+
+    <div class="form method" id="m-sso">
+      <p class="muted">For organisations with IAM Identity Center (SSO). You approve the sign-in in any browser, also on another device.</p>
+      <label>Name for this connection <input id="sso-name" placeholder="e.g. work" autocomplete="off"></label>
+      <label>AWS access portal URL <input id="sso-url" placeholder="https://my-org.awsapps.com/start" autocomplete="off"></label>
+      <label>Identity Center region <input id="sso-region" placeholder="e.g. eu-north-1" autocomplete="off"></label>
+      <div class="row"><button id="sso-go" class="primary">Save and sign in</button><span id="sso-state" class="muted"></span></div>
+      <div id="sso-wait" class="card inner" hidden>
+        <p>Open <a id="sso-link" target="_blank" rel="noopener noreferrer">the sign-in page</a> and approve. The page shows the code <b id="sso-code"></b>.</p>
+        <p class="muted">Waiting for approval…</p>
+      </div>
+      <div id="sso-pick" hidden class="form">
+        <label>Account and role <select id="sso-choice"></select></label>
+        <div class="row"><button id="sso-use" class="primary">Use this</button></div>
+      </div>
+    </div>
+
+    <div class="form method" id="m-role" hidden>
+      <p class="muted">The usual way into a client's account: they create a read-only role that only your account may use, with an external ID only the two of you know.</p>
+      <details id="tpl-box"><summary>1. Make the role (CloudFormation template for the account owner)</summary>
+        <div class="form">
+          <label>Your account, the one Nimbai runs from <input id="tpl-acct" placeholder="12 digits; empty = read it from the source below" autocomplete="off"></label>
+          <label class="inline"><input type="checkbox" id="tpl-watch" checked> include what the live Problem Monitor reads</label>
+          <label class="inline"><input type="checkbox" id="tpl-host" checked> let Nimbai look inside servers: adds an SSM document holding its fixed read-only check, and the right to send only that document</label>
+          <div class="row"><button id="tpl-go">Make the template</button><a id="tpl-dl" download="nimbai-role.json" hidden>download nimbai-role.json</a><span id="tpl-state" class="muted"></span></div>
+          <p id="tpl-help" class="muted" hidden>The owner creates a stack from this file (CloudFormation, Create stack, upload) and sends you the <b>RoleArn</b> output. The external ID is already filled in below.</p>
+          <div id="cs-box" hidden>
+            <p class="muted">Or, simpler for the owner: paste this whole block into <b>AWS CloudShell</b> (the terminal icon at the top of the AWS console). It makes the same role and prints the ROLE ARN to send back. Running it again changes nothing.</p>
+            <textarea id="cs-text" rows="6" readonly spellcheck="false"></textarea>
+            <div class="row"><button id="cs-copy">Copy the block</button><span id="cs-state" class="muted"></span></div>
+          </div>
+        </div>
+      </details>
+      <label>Name for this connection <input id="role-name" placeholder="e.g. acme" autocomplete="off"></label>
+      <label>Role ARN <input id="role-arn" placeholder="arn:aws:iam::123456789012:role/..." autocomplete="off"></label>
+      <label>External ID <input id="role-ext" autocomplete="off"></label>
+      <label>Credentials that assume it <select id="role-src"><option value="">default (environment, instance role)</option></select></label>
+      <div class="row"><button id="role-go" class="primary">Save and test</button><span id="role-state" class="muted"></span></div>
+    </div>
+
+    <div class="form method" id="m-keys" hidden>
+      <p class="muted">An IAM user's access key. It never expires, so prefer the other two where you can, and give the user read-only rights only.</p>
+      <label>Name for this connection <input id="keys-name" placeholder="e.g. lab" autocomplete="off"></label>
+      <label>Access key ID <input id="keys-id" placeholder="AKIA..." autocomplete="off"></label>
+      <label>Secret access key <input id="keys-secret" type="password" autocomplete="off"></label>
+      <label>Region <input id="keys-region" placeholder="e.g. eu-north-1 (optional)" autocomplete="off"></label>
+      <div class="row"><button id="keys-go" class="primary">Save and test</button><span id="keys-state" class="muted"></span></div>
+    </div>
+  </section>
+
+  <!-- 3. SSH -->
+  <section class="card step" id="st-ssh">
+    <h3>Inside servers over SSH <span class="pill" id="ssh-pill"></span></h3>
+    <p class="muted">Optional. For servers SSM does not reach: Nimbai runs its fixed read-only check (disk, memory, failed services, errors in the log) over SSH, on the one server named here or, through a bastion, on every instance at its private address. Each server's key is remembered on first contact and a changed key is refused. Use a separate user with a key made for Nimbai; it needs no sudo.</p>
+    <div class="form">
+      <div class="row grow"><label>Host <input id="ssh-host" placeholder="bastion.example.com or 10.0.0.5" autocomplete="off"></label>
+        <label class="narrow">Port <input id="ssh-port" type="number" min="1" max="65535" placeholder="22"></label></div>
+      <label>User <input id="ssh-user" placeholder="e.g. nimbai" autocomplete="off"></label>
+      <label class="inline"><input type="checkbox" id="ssh-bastion"> this is a bastion (jump host) to instances in private subnets</label>
+      <label>Private key <textarea id="ssh-key" rows="4" spellcheck="false" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----&#10;… (leave empty to keep the stored one)"></textarea></label>
+      <div class="row"><button id="ssh-save" class="primary">Save and test</button><button id="ssh-clear">Remove</button><span id="ssh-state" class="muted"></span></div>
+      <p id="ssh-fp" class="muted" hidden></p>
+    </div>
+  </section>
+
+  <p class="muted secmode"></p>
+  <div class="row"><button class="primary finish">Next: Scan</button><span class="muted finish-state"></span></div>
+  </section>
+
+  <section id="tab-gcp" hidden>
+  <h2>Google Cloud</h2>
+  <p class="muted">Nimbai only reads: one guard in code lets out only read requests to Google's APIs, plus the two calls that turn a login into a short-lived token. Nothing can be created, changed or deleted.</p>
+
+  <section class="card step" id="st-gcp">
+    <h3>Projects <span class="pill" id="gcp-pill"></span></h3>
+    <table id="gcp-list" hidden><thead><tr><th>Name</th><th>Project</th><th>Login</th><th>Result</th><th></th></tr></thead><tbody></tbody></table>
+    <p id="gcp-none" class="muted" hidden>No Google Cloud project yet. Add one:</p>
+
+    <div class="methods row" id="gcp-methods" role="tablist">
+      <button data-g="gcloud" class="on">Your gcloud login</button>
+      <button data-g="key">Service account key</button>
+    </div>
+
+    <div class="form">
+      <div id="g-gcloud">
+        <p class="muted" id="gcp-login"></p>
+      </div>
+      <div id="g-key" class="form" hidden>
+        <p class="muted">The JSON file Google gives when a key is made for a service account. It is kept encrypted on this machine and never shown again. A key does not expire, so give that account viewer roles only, or use your gcloud login.</p>
+        <label>Key <textarea id="gcp-key" rows="5" spellcheck="false" placeholder='{"type": "service_account", "client_email": "…", "private_key": "…"}'></textarea></label>
+        <label class="inline">or read it from a file <input type="file" id="gcp-keyfile" accept=".json,application/json"></label>
+      </div>
+      <label>Name for this connection <input id="gcp-name" placeholder="e.g. lab" autocomplete="off"></label>
+      <label>Project ID <input id="gcp-project" placeholder="e.g. my-project-123 (the ID, not the name or the number)" autocomplete="off"></label>
+      <label id="gcp-as-row">Act as a service account (recommended) <input id="gcp-as" placeholder="nimbai-reader@PROJECT.iam.gserviceaccount.com; empty = your login itself" autocomplete="off"></label>
+      <details id="gcp-help"><summary>Make that read-only service account (Cloud Shell)</summary>
+        <div class="form">
+          <p class="muted">Paste this into <b>Cloud Shell</b> (the terminal icon at the top of the Google Cloud console) while signed in as an owner of the project. It turns on the APIs Nimbai reads, makes <code>nimbai-reader</code> with viewer roles only, and lets you act as it. No key is made. Running it again changes nothing.</p>
+          <textarea id="gcp-cs" rows="7" readonly spellcheck="false"></textarea>
+          <div class="row"><button id="gcp-cs-copy">Copy the block</button><span id="gcp-cs-state" class="muted"></span></div>
+        </div>
+      </details>
+      <div class="row"><button id="gcp-go" class="primary">Save and test</button><span id="gcp-state" class="muted"></span></div>
+    </div>
+  </section>
+  <p class="muted secmode"></p>
+  <div class="row"><button class="primary finish">Next: Scan</button><span class="muted finish-state"></span></div>
+  </section>
+
+  <section id="tab-model" hidden>
+  <h2>AI model</h2>
+  <p class="muted">Used by AI analysis, by the AI reading in a report and by the questions on the map. Everything else works without it.</p>
+
+  <!-- 2. AI -->
+  <section class="card step" id="st-ai">
+    <h3>Model <span class="pill" id="llm-pill"></span></h3>
+    <p class="muted">Optional. It writes the explanations around numbers Nimbai has computed itself. Nothing is sent without your yes; a local model (Ollama) never leaves this machine.</p>
+    <div class="form">
+      <label>Provider <select id="llm-provider">
+        <option value="">(none)</option><option>anthropic</option><option>openai</option><option>gemini</option>
+        <option>ollama</option><option>openai-compatible</option><option>bedrock</option></select></label>
+      <label>API key <input id="llm-key" type="password" autocomplete="off" placeholder="leave empty to keep the stored one"></label>
+      <label id="llm-base-row" hidden>Endpoint <input id="llm-base" placeholder="http://127.0.0.1:11434" autocomplete="off"></label>
+      <div class="row"><button id="llm-go" class="primary">Save and test</button><span id="llm-state" class="muted"></span></div>
+      <details><summary>More options</summary>
+        <div class="form">
+          <label>Model <input id="llm-model" list="llm-models" placeholder="empty = chosen from what the provider offers now" autocomplete="off"></label>
+          <datalist id="llm-models"></datalist>
+          <div class="row"><button id="llm-load">Load the model list</button><span id="llm-loadstate" class="muted"></span></div>
+          <label>Key from an environment variable instead <input id="llm-keyenv" placeholder="the variable name, e.g. OPENAI_API_KEY" autocomplete="off"></label>
+          <label>AWS profile (Bedrock) <input id="llm-profile" autocomplete="off"></label>
+          <label>AWS region (Bedrock) <input id="llm-region" autocomplete="off"></label>
+          <label>Language of the text <input id="llm-lang" placeholder="English" autocomplete="off"></label>
+        </div>
+      </details>
+      <p id="llm-keystate" class="muted"></p>
+    </div>
+  </section>
+
+  </section>
+
+  <section id="tab-alerts" hidden>
+  <h2>Notifications</h2>
+  <p class="muted">Where the Problem Monitor sends what it finds.</p>
+
+  <!-- 4. Webhook -->
+  <section class="card step" id="st-hook">
+    <h3>Webhook <span class="pill" id="hook-pill"></span></h3>
+    <p class="muted">Optional. Problems found by the live monitor are posted to a webhook: Slack, Mattermost, Discord or your own receiver. Each problem is posted once when it appears and once when it has stayed away for ten minutes. The address is kept encrypted, since chat services put a token in it.</p>
+    <div class="form">
+      <label>Webhook address <input id="hook-url" type="password" autocomplete="off" placeholder="https://hooks.slack.com/services/… (leave empty to keep the stored one)"></label>
+      <label>Signing secret (optional) <input id="hook-sig" type="password" autocomplete="off" placeholder="adds an X-Nimbai-Signature header your receiver can check"></label>
+      <label>Send <select id="hook-min"><option value="">every problem on the board</option><option value="crit">critical problems only</option></select></label>
+      <div class="row"><label>Quiet hours from <input id="hook-qfrom" type="time"></label><label>to <input id="hook-qto" type="time"></label></div>
+      <p class="muted">In quiet hours warnings wait for the morning and are dropped if they clear before it; critical problems are sent at once.</p>
+      <p class="muted" id="hook-status" hidden></p>
+      <div class="row"><button id="hook-save" class="primary">Save and send a test</button><button id="hook-clear">Remove</button><span id="hook-state" class="muted"></span></div>
+    </div>
+  </section>
+
+  </section>
+</main>
+<script src="/static/app.js"></script>
+<script src="/static/settings.js"></script>
+</body>
+</html>

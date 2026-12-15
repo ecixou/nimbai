@@ -1,0 +1,470 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >-
+  Nimbai test lab: a small, connected set of resources to scan, map and
+  monitor, with a few deliberate findings. Stays inside the free tier or a
+  few dollars of credits a month. Delete the stack to remove everything.
+
+Parameters:
+  WithDatabase:
+    Type: String
+    AllowedValues: ["yes", "no"]
+    Default: "no"
+    Description: Add a db.t4g.micro PostgreSQL (about 15 USD a month outside the free tier).
+  WithLoadBalancer:
+    Type: String
+    AllowedValues: ["yes", "no"]
+    Default: "no"
+    Description: Add an Application Load Balancer in front of the web server (about 18 USD a month outside the free tier).
+  ImageId:
+    Type: AWS::SSM::Parameter::Value<AWS::EC2::Image::Id>
+    Default: /aws/service/ami-amazon-linux-latest/al2023-ami-kernel-default-x86_64
+  LegacySshKey:
+    Type: String
+    Default: ""
+    Description: >-
+      Public key (one line, ssh-ed25519 ...) for the user nimbai on a second,
+      "legacy" server that SSM cannot reach, to test host checks over SSH.
+      Empty = no such server.
+  LegacySshFrom:
+    Type: String
+    Default: 0.0.0.0/32
+    AllowedPattern: '^\d{1,3}(\.\d{1,3}){3}/\d{1,2}$'
+    Description: >-
+      Where SSH to the legacy server is allowed from: your address as x.x.x.x/32
+      if you have a stable one, 0.0.0.0/0 behind CGNAT (Starlink, mobile). The
+      server takes keys only, no passwords.
+
+Conditions:
+  HasDatabase: !Equals [!Ref WithDatabase, "yes"]
+  HasLoadBalancer: !Equals [!Ref WithLoadBalancer, "yes"]
+  HasLegacy: !Not [!Equals [!Ref LegacySshKey, ""]]
+
+Resources:
+  # ---- network --------------------------------------------------------------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.42.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{Key: Name, Value: nimbai-lab}, {Key: Project, Value: nimbai-lab}]
+
+  Igw:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{Key: Name, Value: nimbai-lab}]
+
+  IgwAttach:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties: {VpcId: !Ref Vpc, InternetGatewayId: !Ref Igw}
+
+  SubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.1.0/24
+      AvailabilityZone: !Select [0, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: nimbai-lab-a}]
+
+  SubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.42.2.0/24
+      AvailabilityZone: !Select [1, !GetAZs ""]
+      MapPublicIpOnLaunch: true
+      Tags: [{Key: Name, Value: nimbai-lab-b}]
+
+  Routes:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{Key: Name, Value: nimbai-lab}]
+
+  DefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: IgwAttach
+    Properties: {RouteTableId: !Ref Routes, DestinationCidrBlock: 0.0.0.0/0, GatewayId: !Ref Igw}
+
+  RoutesA:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetA, RouteTableId: !Ref Routes}
+
+  RoutesB:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties: {SubnetId: !Ref SubnetB, RouteTableId: !Ref Routes}
+
+  # Deliberate finding: SSH open to the world. The server has no key pair and
+  # Amazon Linux refuses passwords, so nobody can log in through it; use
+  # Session Manager instead.
+  WebSg:
+    Type: AWS::EC2::SecurityGroup
+    Properties:
+      GroupDescription: nimbai-lab web server
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0, Description: http}
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: 0.0.0.0/0, Description: "deliberate finding: ssh open to the world"}
+      Tags: [{Key: Name, Value: nimbai-lab-web}]
+
+  # ---- web server -----------------------------------------------------------
+  WebRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: ec2.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/AmazonSSMManagedInstanceCore
+      Policies:
+        - PolicyName: publish
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: sns:Publish, Resource: !Ref Topic}
+              - {Effect: Allow, Action: ["s3:GetObject", "s3:PutObject"], Resource: !Sub "${Bucket.Arn}/*"}
+
+  WebProfile:
+    Type: AWS::IAM::InstanceProfile
+    Properties: {Roles: [!Ref WebRole]}
+
+  Web:
+    Type: AWS::EC2::Instance
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetA
+      SecurityGroupIds: [!Ref WebSg]
+      IamInstanceProfile: !Ref WebProfile
+      MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+      CreditSpecification: {CPUCredits: standard}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      UserData:
+        Fn::Base64: |
+          #!/bin/bash
+          dnf install -y nginx
+          echo "nimbai lab: $(hostname)" > /usr/share/nginx/html/index.html
+          systemctl enable --now nginx
+      Tags:
+        - {Key: Name, Value: nimbai-lab-web}
+        - {Key: Project, Value: nimbai-lab}
+        - {Key: Owner, Value: platform-team}
+
+  # Deliberate finding: a volume attached to nothing (about 0.09 USD a month).
+  SpareVolume:
+    Type: AWS::EC2::Volume
+    Properties:
+      AvailabilityZone: !GetAtt Web.AvailabilityZone
+      Size: 1
+      VolumeType: gp3
+      Encrypted: true
+      Tags: [{Key: Name, Value: nimbai-lab-forgotten-volume}]
+
+  CpuAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: nimbai-lab-web-cpu
+      AlarmDescription: Web server CPU above 80% for 5 minutes.
+      Namespace: AWS/EC2
+      MetricName: CPUUtilization
+      Dimensions: [{Name: InstanceId, Value: !Ref Web}]
+      Statistic: Average
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 80
+      ComparisonOperator: GreaterThanThreshold
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  # ---- optional: a "legacy" server only SSH reaches ---------------------------
+  # No instance role and the SSM agent off, so SSM cannot reach it and Nimbai falls back to SSH. One
+  # user, nimbai, with the key given; no sudo. It is in systemd-journal so the
+  # check can read the error log; that group only reads logs.
+  LegacySg:
+    Type: AWS::EC2::SecurityGroup
+    Condition: HasLegacy
+    Properties:
+      GroupDescription: nimbai-lab legacy server, SSH with a key only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 22, ToPort: 22, CidrIp: !Ref LegacySshFrom, Description: ssh for the Nimbai host check}
+      Tags: [{Key: Name, Value: nimbai-lab-legacy}]
+
+  Legacy:
+    Type: AWS::EC2::Instance
+    Condition: HasLegacy
+    DependsOn: DefaultRoute
+    Properties:
+      ImageId: !Ref ImageId
+      InstanceType: t3.micro
+      SubnetId: !Ref SubnetB
+      SecurityGroupIds: [!Ref LegacySg]
+      MetadataOptions: {HttpTokens: required, HttpEndpoint: enabled}
+      CreditSpecification: {CPUCredits: standard}
+      BlockDeviceMappings:
+        - DeviceName: /dev/xvda
+          Ebs: {VolumeSize: 8, VolumeType: gp3, Encrypted: true, DeleteOnTermination: true}
+      UserData:
+        Fn::Base64: !Sub |
+          #!/bin/bash
+          # No role is not enough: with the account's Default Host Management
+          # setting SSM manages every instance. A legacy server has no agent.
+          systemctl disable --now amazon-ssm-agent
+          useradd -m -s /bin/bash -G systemd-journal nimbai
+          install -d -m 700 -o nimbai -g nimbai /home/nimbai/.ssh
+          echo '${LegacySshKey}' > /home/nimbai/.ssh/authorized_keys
+          chown nimbai:nimbai /home/nimbai/.ssh/authorized_keys
+          chmod 600 /home/nimbai/.ssh/authorized_keys
+          # Keys only: port 22 may be open wider than one address (CGNAT links
+          # such as Starlink have no stable one), so no password ever works.
+          printf '%s\n' 'PasswordAuthentication no' 'KbdInteractiveAuthentication no' 'PermitRootLogin no' 'AllowUsers nimbai ec2-user' > /etc/ssh/sshd_config.d/00-nimbai-lab.conf
+          systemctl restart sshd
+      Tags:
+        - {Key: Name, Value: nimbai-lab-legacy}
+        - {Key: Project, Value: nimbai-lab}
+        - {Key: Owner, Value: platform-team}
+
+  # ---- storage and messaging --------------------------------------------------
+  Bucket:
+    Type: AWS::S3::Bucket
+    Properties:
+      PublicAccessBlockConfiguration:
+        {BlockPublicAcls: true, BlockPublicPolicy: true, IgnorePublicAcls: true, RestrictPublicBuckets: true}
+      LifecycleConfiguration:
+        Rules: [{Id: expire, Status: Enabled, ExpirationInDays: 30}]
+      Tags: [{Key: Project, Value: nimbai-lab}]
+
+  Table:
+    Type: AWS::DynamoDB::Table
+    Properties:
+      TableName: nimbai-lab-orders
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions: [{AttributeName: id, AttributeType: S}]
+      KeySchema: [{AttributeName: id, KeyType: HASH}]
+      Tags: [{Key: Project, Value: nimbai-lab}]
+
+  Topic:
+    Type: AWS::SNS::Topic
+    Properties:
+      TopicName: nimbai-lab-events
+
+  DeadLetters:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: nimbai-lab-orders-dlq
+      MessageRetentionPeriod: 1209600
+
+  Queue:
+    Type: AWS::SQS::Queue
+    Properties:
+      QueueName: nimbai-lab-orders
+      VisibilityTimeout: 60
+      RedrivePolicy: {deadLetterTargetArn: !GetAtt DeadLetters.Arn, maxReceiveCount: 3}
+
+  QueuePolicy:
+    Type: AWS::SQS::QueuePolicy
+    Properties:
+      Queues: [!Ref Queue]
+      PolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal: {Service: sns.amazonaws.com}
+            Action: sqs:SendMessage
+            Resource: !GetAtt Queue.Arn
+            Condition: {ArnEquals: {"aws:SourceArn": !Ref Topic}}
+
+  TopicToQueue:
+    Type: AWS::SNS::Subscription
+    Properties:
+      TopicArn: !Ref Topic
+      Protocol: sqs
+      Endpoint: !GetAtt Queue.Arn
+      RawMessageDelivery: true
+      FilterPolicyScope: MessageBody
+      FilterPolicy: {kind: [order]}
+
+  # ---- worker -----------------------------------------------------------------
+  WorkerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - {Effect: Allow, Principal: {Service: lambda.amazonaws.com}, Action: sts:AssumeRole}
+      ManagedPolicyArns:
+        - arn:aws:iam::aws:policy/service-role/AWSLambdaSQSQueueExecutionRole
+      Policies:
+        - PolicyName: orders
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - {Effect: Allow, Action: dynamodb:PutItem, Resource: !GetAtt Table.Arn}
+
+  WorkerLogs:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: /aws/lambda/nimbai-lab-worker
+      RetentionInDays: 7
+
+  Worker:
+    Type: AWS::Lambda::Function
+    DependsOn: WorkerLogs
+    Properties:
+      FunctionName: nimbai-lab-worker
+      Runtime: python3.13
+      Handler: index.handler
+      Role: !GetAtt WorkerRole.Arn
+      Timeout: 10
+      MemorySize: 128
+      Environment:
+        Variables: {TABLE: !Ref Table}
+      Code:
+        ZipFile: |
+          import json, os, boto3
+          table = boto3.resource("dynamodb").Table(os.environ["TABLE"])
+          def handler(event, context):
+              for r in event.get("Records") or [{"body": json.dumps(event)}]:
+                  msg = json.loads(r["body"])
+                  if msg.get("fail"):
+                      raise RuntimeError("asked to fail: this is the test of the monitor")
+                  table.put_item(Item={"id": context.aws_request_id, "body": r["body"]})
+              return {"ok": True}
+      Tags: [{Key: Project, Value: nimbai-lab}]
+
+  WorkerTrigger:
+    Type: AWS::Lambda::EventSourceMapping
+    Properties:
+      FunctionName: !Ref Worker
+      EventSourceArn: !GetAtt Queue.Arn
+      BatchSize: 1
+
+  WorkerErrors:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: nimbai-lab-worker-errors
+      AlarmDescription: The worker failed at least once in a minute.
+      Namespace: AWS/Lambda
+      MetricName: Errors
+      Dimensions: [{Name: FunctionName, Value: !Ref Worker}]
+      Statistic: Sum
+      Period: 60
+      EvaluationPeriods: 1
+      Threshold: 1
+      ComparisonOperator: GreaterThanOrEqualToThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref Topic]
+      OKActions: [!Ref Topic]
+
+  DeadLetterAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmName: nimbai-lab-dead-letters
+      AlarmDescription: Orders the worker gave up on.
+      Namespace: AWS/SQS
+      MetricName: ApproximateNumberOfMessagesVisible
+      Dimensions: [{Name: QueueName, Value: !GetAtt DeadLetters.QueueName}]
+      Statistic: Maximum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+
+  # ---- optional: database ---------------------------------------------------------
+  DbSubnets:
+    Type: AWS::RDS::DBSubnetGroup
+    Condition: HasDatabase
+    Properties:
+      DBSubnetGroupDescription: nimbai-lab
+      SubnetIds: [!Ref SubnetA, !Ref SubnetB]
+
+  DbSg:
+    Type: AWS::EC2::SecurityGroup
+    Condition: HasDatabase
+    Properties:
+      GroupDescription: nimbai-lab database, from the web server only
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 5432, ToPort: 5432, SourceSecurityGroupId: !Ref WebSg}
+
+  Db:
+    Type: AWS::RDS::DBInstance
+    Condition: HasDatabase
+    DeletionPolicy: Delete
+    UpdateReplacePolicy: Delete
+    Properties:
+      DBInstanceIdentifier: nimbai-lab-db
+      Engine: postgres
+      DBInstanceClass: db.t4g.micro
+      AllocatedStorage: "20"
+      StorageType: gp2
+      StorageEncrypted: true
+      MasterUsername: nimbai
+      ManageMasterUserPassword: true
+      DBSubnetGroupName: !Ref DbSubnets
+      VPCSecurityGroups: [!Ref DbSg]
+      PubliclyAccessible: false
+      BackupRetentionPeriod: 1
+      DeleteAutomatedBackups: true
+      Tags: [{Key: Project, Value: nimbai-lab}]
+
+  # ---- optional: load balancer ------------------------------------------------------
+  LbSg:
+    Type: AWS::EC2::SecurityGroup
+    Condition: HasLoadBalancer
+    Properties:
+      GroupDescription: nimbai-lab load balancer
+      VpcId: !Ref Vpc
+      SecurityGroupIngress:
+        - {IpProtocol: tcp, FromPort: 80, ToPort: 80, CidrIp: 0.0.0.0/0}
+
+  Lb:
+    Type: AWS::ElasticLoadBalancingV2::LoadBalancer
+    Condition: HasLoadBalancer
+    DependsOn: IgwAttach
+    Properties:
+      Name: nimbai-lab
+      Scheme: internet-facing
+      Subnets: [!Ref SubnetA, !Ref SubnetB]
+      SecurityGroups: [!Ref LbSg]
+
+  LbTargets:
+    Type: AWS::ElasticLoadBalancingV2::TargetGroup
+    Condition: HasLoadBalancer
+    Properties:
+      Name: nimbai-lab-web
+      VpcId: !Ref Vpc
+      Protocol: HTTP
+      Port: 80
+      TargetType: instance
+      Targets: [{Id: !Ref Web, Port: 80}]
+      HealthCheckPath: /
+
+  LbListener:
+    Type: AWS::ElasticLoadBalancingV2::Listener
+    Condition: HasLoadBalancer
+    Properties:
+      LoadBalancerArn: !Ref Lb
+      Port: 80
+      Protocol: HTTP
+      DefaultActions: [{Type: forward, TargetGroupArn: !Ref LbTargets}]
+
+Outputs:
+  WebUrl:
+    Value: !Sub "http://${Web.PublicDnsName}/"
+  LoadBalancerUrl:
+    Condition: HasLoadBalancer
+    Value: !Sub "http://${Lb.DNSName}/"
+  Topic:
+    Value: !Ref Topic
+  Worker:
+    Value: !Ref Worker
+  LegacyAddress:
+    Condition: HasLegacy
+    Value: !GetAtt Legacy.PublicIp
