@@ -77,7 +77,11 @@ func CloudShellScript(o CloudShellOptions) (string, error) {
 	w := func(s string) { b.WriteString(s + "\n") }
 	w("cat > nimbai-access.sh <<'NIMBAI_SCRIPT'")
 	w("#!/bin/bash")
-	w("# Nimbai read-only access, made by `nimbai connect cloudshell`. It creates:")
+	if o.Code {
+		w("# Nimbai read-only access (Nimbai Quick start). It creates:")
+	} else {
+		w("# Nimbai read-only access, made by `nimbai connect cloudshell`. It creates:")
+	}
 	w(fmt.Sprintf("#   - stack nimbai-readonly: a role allowed only %d Describe/List/Get actions,", o.Actions))
 	if o.Self {
 		w("#     which this account may assume with the external ID below")

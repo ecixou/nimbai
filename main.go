@@ -754,6 +754,7 @@ func runReport(args []string) int {
 func runDemo(args []string) int {
 	fs := flag.NewFlagSet("demo", flag.ContinueOnError)
 	out := fs.String("out", "demo", "output directory")
+	histDir := fs.String("history", "", "also save the example scan into this data directory's history (for the app; e.g. a scratch --home)")
 	if err := fs.Parse(args); err != nil {
 		return exitUsage
 	}
@@ -772,6 +773,14 @@ func runDemo(args []string) int {
 		}
 		fmt.Println("[+]", p)
 		return true
+	}
+	if *histDir != "" {
+		p, err := history.Save(*histDir, res, 0)
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "error:", err)
+			return exitError
+		}
+		fmt.Println("[+]", p)
 	}
 	js, _ := json.MarshalIndent(res, "", "  ")
 	if !write("scan.json", js) {

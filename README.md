@@ -1,31 +1,72 @@
 # Nimbai
 
-A read-only AWS audit tool for engineers who have to understand an account they
-did not build: what runs there, what it costs, what looks unused, what depends
-on what, and what to check before removing anything.
+**See what runs in your cloud, what it costs and what is wrong, without giving
+anything the right to change it.** Nimbai is a read-only map, audit and live
+problem monitor for **AWS** and **Google Cloud**. It runs on your own computer,
+in your browser.
 
-It runs on your machine with your own credentials, never changes an account,
-and produces documents you can hand to a client. It reports **evidence and
-conditional suggestions**, not verdicts: it does not know your plans.
+![The map of an account, with its findings (example data)](docs/img/guide/04-map.png)
+
+## Start in three steps
+
+1. **Download** Nimbai for your system from
+   [Releases](https://github.com/ecixou/nimbai/releases/latest) (Windows, macOS,
+   Linux), unpack it and start it. It opens in your browser and puts a Nimbai
+   icon in your menu and on your desktop for next time.
+2. **Quick start**: copy one block, paste it into your cloud's own terminal in
+   the browser (AWS CloudShell or Google Cloud Shell). It makes an access that
+   can only read, and prints one line.
+3. **Paste that line into Nimbai**, press Connect, then Scan. The map opens.
+
+No AWS CLI, no gcloud, no keys to make by hand. The picture guide shows every
+step: **[Nimbai in pictures](docs/GUIDE.md)**.
+
+> The downloads are not signed yet. Windows may say "Windows protected your
+> PC": choose *More info*, then *Run anyway*. On macOS, open it once with
+> right-click, *Open* (or allow it under System Settings, Privacy & Security).
+
+## Why it is safe to try
+
+* **It can only read.** Every call is checked in code before it leaves your
+  computer: on AWS only Describe, List and Get calls can run, on Google Cloud
+  only reads. The access the Quick start makes is read-only as well, so even
+  a bug could not change anything.
+* **Nothing leaves your computer** except those calls to your own cloud. Keys
+  are kept encrypted on your machine. The AI explanation is optional and shows
+  you exactly what would be sent before anything is.
+* **Easy to undo.** The Quick start block ends with the one command that
+  removes everything it made.
+
+## What you get
+
+| | |
+|---|---|
+| ![Quick start](docs/img/guide/01-quick-start.png) | ![A finding on the map](docs/img/guide/06-finding.png) |
+| Quick start: one block in your cloud's terminal, one line back. | A finding: what it is, what to do, what it affects. |
+| ![Problem Monitor](docs/img/guide/07-problems.png) | ![The client document](docs/img/guide/13-audit.png) |
+| Problem Monitor: only what is wrong right now. | A report to hand to the owner of the account. |
+
+All screenshots use the built-in example (`nimbai demo`), not a real account.
+
+> **Status: early.** Exercised on real AWS and Google Cloud accounts and on
+> synthetic data, not on a wide range of setups yet. Expect false positives on
+> setups it has not seen, and please [report them](../../issues): every one
+> becomes a test. Read-only access is enforced in code and tested, so the risk
+> is a wrong finding, not a changed account.
+
+> **Want it done for you?** A fixed-price audit of your cloud, read-only
+> access, written report in 5-7 working days: [ecix.ee/audit](https://ecix.ee/audit/).
+
+## For the terminal
 
 ```
-./nimbai demo --out demo        # look at a finished example, no AWS needed
-./nimbai                        # the app: opens http://127.0.0.1:8765/ in your browser (first run: Setup)
-./nimbai shortcut --desktop     # menu entry / desktop icon that starts it (Linux), Nimbai.command (macOS)
-./nimbai scan --profile prod    # scan one account from the terminal
-./nimbai audit --profile prod --client "ACME" --out acme/   # client-ready pack
+nimbai                          # the app in your browser (the same as the icon)
+nimbai demo --out demo          # a finished example, no cloud needed
+nimbai scan --profile prod      # scan one AWS account from the terminal
+nimbai scan --gcp lab           # scan a saved Google Cloud connection
+nimbai audit --profile prod --client "ACME" --out acme/   # client-ready pack
+nimbai shortcut --remove        # take the menu and desktop icon away
 ```
-
-![Nimbai: the map, then the Problem Monitor raising and clearing incidents (synthetic example data)](docs/img/demo.gif)
-
-> **Status: 0.2, early.** It has been exercised on one real production
-> account and on synthetic data, not on a wide range of accounts. Expect false
-> positives on setups it has not seen, and please [report them](../../issues):
-> every one of them becomes a regression test. Read-only access is enforced in
-> code and tested, so the risk is a wrong finding, not a changed account.
-
-> **Need an audit of your AWS account?** Fixed price from €900, read-only access,
-> written report in 5-7 working days: [ecix.ee/audit](https://ecix.ee/audit/).
 
 It looks at an account in three layers and joins them: **infrastructure**
 (what exists, how it is connected, who owns it, whether it is in Terraform or
@@ -34,17 +75,6 @@ and not from a price list) and **security** (a thin layer of own checks plus
 whatever AWS Security Hub, Trusted Advisor and Prowler already found). A
 language model can then explain the result; it never produces numbers.
 
-## What it looks like
-
-| | |
-|---|---|
-| ![A resource: how its cost was obtained, what was checked against Terraform, drift](docs/img/resource.png) | ![Cost map: where the bill goes](docs/img/costs.png) |
-| A resource: the bill-based price and how it was derived, what was compared with Terraform state, and what differs. | The same account as a treemap, priced from last month's bill. |
-| ![The app: map in one window](docs/img/app-map.png) | ![The client document](docs/img/audit.png) |
-| `nimbai serve`: scan, map, reports and settings in one window. | The audit document, by pillar, with what to do first. |
-
-All screenshots are of the built-in synthetic example (`nimbai demo`).
-
 ## Problem Monitor (live)
 
 A screen for a second monitor that shows **only what is wrong, right now**:
@@ -52,7 +82,7 @@ nothing healthy is drawn, so an empty screen means quiet. Open it from the app
 (the `Problems` tab, with a count badge visible from every tab) or at `/live` for a second screen; `nimbai serve --monitor PROFILE` starts it
 at once, and `--demo-live` shows scripted example problems without AWS.
 
-![Problems tab: incidents with the metric that caused them, what changed, and what is connected](docs/img/problems.png)
+![Problems: incidents with the metric that caused them, what changed, and what is connected](docs/img/guide/07-problems.png)
 
 It asks AWS cheap, read-only questions every 30-60 seconds: CloudWatch alarms
 in ALARM, ECS services below their desired count or with a failed deployment
