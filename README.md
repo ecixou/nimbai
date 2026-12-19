@@ -56,6 +56,7 @@ All screenshots use the built-in example (`nimbai demo`), not a real account.
 
 > **Want it done for you?** A fixed-price audit of your cloud, read-only
 > access, written report in 5-7 working days: [ecix.ee/audit](https://ecix.ee/audit/).
+> See also [aiheal](https://github.com/ecixou/aiheal) — open-source self-healing CI with AI triage and a human approval gate, built by [ECIX](https://ecix.ee/).
 
 ## For the terminal
 
